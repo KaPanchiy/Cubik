@@ -4,6 +4,7 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../modelos/incident_model.dart';
+import 'attachment_service.dart';
 import 'encryption_service.dart';
 
 /// Repositório híbrido do Diário:
@@ -39,6 +40,11 @@ class DiaryRepository {
   static Future<List<IncidentEntry>> getEntries() async {
     List<IncidentEntry> entries = [];
 
+    // Os anexos só existem no telemóvel: guardamos os da cache local para os
+    // voltar a juntar às entradas que vêm da nuvem (que não os têm).
+    final localEntries = await _loadFromLocalCache();
+    final attachmentsById = {for (final e in localEntries) e.id: e.attachments};
+
     // 1. Tentar ler da nuvem se autenticado e com rede
     try {
       final collection = await _firestoreCollection;
@@ -50,7 +56,10 @@ class DiaryRepository {
             final entry = IncidentEntry.fromFirestore(doc.id, doc.data());
             // Decifrar descrição com AES-256 do Keystore
             final plainDesc = await EncryptionService.decrypt(entry.description);
-            cloudEntries.add(entry.copyWith(description: plainDesc));
+            cloudEntries.add(entry.copyWith(
+              description: plainDesc,
+              attachments: attachmentsById[entry.id] ?? const [],
+            ));
           }
 
           if (cloudEntries.isNotEmpty) {
@@ -108,6 +117,10 @@ class DiaryRepository {
   static Future<void> deleteEntry(String id) async {
     // 1. Eliminar do cache local de imediato
     final currentEntries = await _loadFromLocalCache();
+    // Apaga também os ficheiros dos anexos desta ocorrência
+    for (final e in currentEntries.where((e) => e.id == id)) {
+      await AttachmentService.deleteAll(e.attachments);
+    }
     currentEntries.removeWhere((e) => e.id == id);
     await _saveToLocalCache(currentEntries);
 

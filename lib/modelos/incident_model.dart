@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'attachment.dart';
 
 class IncidentEntry {
   final String id;
@@ -10,6 +11,9 @@ class IncidentEntry {
   final String description;
   final DateTime? createdAt;
   final DateTime? updatedAt;
+  /// Anexos (fotos, vídeos, áudios). Ficam só no telemóvel, cifrados:
+  /// não vão para o Firestore.
+  final List<Attachment> attachments;
 
   IncidentEntry({
     required this.id,
@@ -20,6 +24,7 @@ class IncidentEntry {
     required this.description,
     this.createdAt,
     this.updatedAt,
+    this.attachments = const [],
   });
 
   IncidentEntry copyWith({
@@ -31,6 +36,7 @@ class IncidentEntry {
     String? description,
     DateTime? createdAt,
     DateTime? updatedAt,
+    List<Attachment>? attachments,
   }) {
     return IncidentEntry(
       id: id ?? this.id,
@@ -41,6 +47,7 @@ class IncidentEntry {
       description: description ?? this.description,
       createdAt: createdAt ?? this.createdAt,
       updatedAt: updatedAt ?? this.updatedAt,
+      attachments: attachments ?? this.attachments,
     );
   }
 
@@ -54,6 +61,7 @@ class IncidentEntry {
       'description': description,
       'createdAt': createdAt?.toIso8601String(),
       'updatedAt': updatedAt?.toIso8601String(),
+      'attachments': attachments.map((a) => a.toJson()).toList(),
     };
   }
 
@@ -73,6 +81,11 @@ class IncidentEntry {
       updatedAt: json['updatedAt'] != null
           ? DateTime.tryParse(json['updatedAt'].toString())
           : null,
+      attachments: (json['attachments'] is List)
+          ? (json['attachments'] as List)
+              .map((a) => Attachment.fromJson(Map<String, dynamic>.from(a as Map)))
+              .toList()
+          : const [],
     );
   }
 

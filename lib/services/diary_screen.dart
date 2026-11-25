@@ -1,5 +1,14 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
+import 'package:image_picker/image_picker.dart';
+import 'package:path_provider/path_provider.dart';
+import 'package:record/record.dart';
+
+import '../modelos/attachment.dart';
 import '../modelos/incident_model.dart';
+import '../screens/entry_detail_screen.dart';
+import 'attachment_service.dart';
 import 'diary_repository.dart';
 
 class DiaryScreen extends StatefulWidget {
@@ -16,6 +25,7 @@ class _DiaryScreenState extends State<DiaryScreen> {
   @override
   void initState() {
     super.initState();
+    AttachmentService.clearTemp();
     _loadEntries();
   }
 
@@ -67,6 +77,10 @@ class _DiaryScreenState extends State<DiaryScreen> {
     String selectedCategory = 'Outro';
     String selectedSeverity = 'Baixa';
     DateTime selectedDate = DateTime.now();
+    final pending = <Attachment>[]; // anexos já cifrados, ainda não ligados a uma entrada
+    bool saved = false;
+    bool busy = false;
+    String? attachError;
 
     final categories = [
       'Agressão Verbal',
@@ -232,6 +246,70 @@ class _DiaryScreenState extends State<DiaryScreen> {
                         ),
                       ),
                     ),
+                    const SizedBox(height: 16),
+
+                    // Anexos
+                    if (pending.isNotEmpty)
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 4,
+                        children: [
+                          for (final a in pending)
+                            Chip(
+                              backgroundColor: const Color(0xFF23324D),
+                              avatar: Icon(attachmentIcon(a.type), size: 16, color: const Color(0xFF48A9A6)),
+                              label: Text(
+                                '${attachmentLabel(a.type)} · ${formatBytes(a.sizeBytes)}',
+                                style: const TextStyle(color: Color(0xFFF1DAC4), fontSize: 12),
+                              ),
+                              deleteIconColor: const Color(0xFFC86B68),
+                              onDeleted: () async {
+                                setModalState(() => pending.remove(a));
+                                await AttachmentService.deleteAll([a]);
+                              },
+                            ),
+                        ],
+                      ),
+                    if (attachError != null)
+                      Padding(
+                        padding: const EdgeInsets.only(top: 8),
+                        child: Text(attachError!, style: const TextStyle(color: Color(0xFFC86B68), fontSize: 12)),
+                      ),
+                    const SizedBox(height: 8),
+                    OutlinedButton.icon(
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: const Color(0xFF48A9A6),
+                        side: const BorderSide(color: Color(0xFF48A9A6)),
+                        padding: const EdgeInsets.symmetric(vertical: 12),
+                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                      ),
+                      icon: busy
+                          ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2))
+                          : const Icon(Icons.attach_file),
+                      label: Text(busy ? 'A cifrar o anexo...' : 'Anexar foto, vídeo ou áudio'),
+                      onPressed: busy
+                          ? null
+                          : () async {
+                              setModalState(() => attachError = null);
+                              try {
+                                final att = await _pickAttachment(
+                                  context,
+                                  () => setModalState(() => busy = true),
+                                );
+                                if (att != null && context.mounted) {
+                                  setModalState(() => pending.add(att));
+                                }
+                              } on AttachmentTooLargeException catch (e) {
+                                if (context.mounted) setModalState(() => attachError = e.toString());
+                              } catch (_) {
+                                if (context.mounted) {
+                                  setModalState(() => attachError = 'Não foi possível adicionar o anexo.');
+                                }
+                              } finally {
+                                if (context.mounted) setModalState(() => busy = false);
+                              }
+                            },
+                    ),
                     const SizedBox(height: 24),
 
                     ElevatedButton.icon(
@@ -244,7 +322,7 @@ class _DiaryScreenState extends State<DiaryScreen> {
                       icon: const Icon(Icons.save),
                       label: const Text('Guardar Registo Cifrado', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15)),
                       onPressed: () async {
-                        if (titleController.text.trim().isEmpty) return;
+                        if (titleController.text.trim().isEmpty || busy) return;
                         final entry = IncidentEntry(
                           id: DateTime.now().millisecondsSinceEpoch.toString(),
                           title: titleController.text.trim(),
@@ -252,8 +330,10 @@ class _DiaryScreenState extends State<DiaryScreen> {
                           description: descController.text.trim(),
                           category: selectedCategory,
                           severity: selectedSeverity,
+                          attachments: List.of(pending),
                         );
 
+                        saved = true;
                         Navigator.pop(context);
                         await DiaryRepository.saveEntry(entry);
                         _loadEntries();
@@ -267,7 +347,65 @@ class _DiaryScreenState extends State<DiaryScreen> {
           },
         );
       },
+    ).whenComplete(() {
+      // Se o painel fechou sem guardar, apaga os anexos que ficaram a meio
+      if (!saved) AttachmentService.deleteAll(pending);
+    });
+  }
+
+  Future<Attachment?> _pickAttachment(BuildContext sheetContext, VoidCallback onProcessing) async {
+    Widget option(BuildContext ctx, IconData icon, String label, String value) {
+      return ListTile(
+        leading: Icon(icon, color: const Color(0xFF48A9A6)),
+        title: Text(label, style: const TextStyle(color: Color(0xFFF1DAC4))),
+        onTap: () => Navigator.pop(ctx, value),
+      );
+    }
+
+    final choice = await showModalBottomSheet<String>(
+      context: sheetContext,
+      backgroundColor: const Color(0xFF23324D),
+      builder: (ctx) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            option(ctx, Icons.photo_camera_outlined, 'Tirar foto', 'photo_camera'),
+            option(ctx, Icons.photo_library_outlined, 'Foto da galeria', 'photo_gallery'),
+            option(ctx, Icons.videocam_outlined, 'Gravar vídeo', 'video_camera'),
+            option(ctx, Icons.video_library_outlined, 'Vídeo da galeria', 'video_gallery'),
+            option(ctx, Icons.mic_none, 'Gravar áudio', 'audio'),
+          ],
+        ),
+      ),
     );
+    if (choice == null || !sheetContext.mounted) return null;
+
+    final picker = ImagePicker();
+    String? path;
+    AttachmentType type = AttachmentType.image;
+
+    if (choice == 'photo_camera') {
+      path = (await picker.pickImage(source: ImageSource.camera))?.path;
+    } else if (choice == 'photo_gallery') {
+      path = (await picker.pickImage(source: ImageSource.gallery))?.path;
+    } else if (choice == 'video_camera') {
+      type = AttachmentType.video;
+      path = (await picker.pickVideo(source: ImageSource.camera, maxDuration: const Duration(minutes: 2)))?.path;
+    } else if (choice == 'video_gallery') {
+      type = AttachmentType.video;
+      path = (await picker.pickVideo(source: ImageSource.gallery))?.path;
+    } else if (choice == 'audio') {
+      type = AttachmentType.audio;
+      path = await showDialog<String>(
+        context: sheetContext,
+        barrierDismissible: false,
+        builder: (_) => const _AudioRecorderDialog(),
+      );
+    }
+
+    if (path == null) return null;
+    onProcessing();
+    return AttachmentService.addFile(path, type);
   }
 
   Widget _severityChip(
@@ -348,13 +486,19 @@ class _DiaryScreenState extends State<DiaryScreen> {
                     final entry = _entries[index];
                     final color = _severityColor(entry.severity);
                     return Card(
+                      clipBehavior: Clip.antiAlias,
                       color: const Color(0xFF23324D),
                       margin: const EdgeInsets.only(bottom: 12),
                       shape: RoundedRectangleBorder(
                         borderRadius: BorderRadius.circular(14),
                         side: BorderSide(color: color.withValues(alpha: 0.5)),
                       ),
-                      child: Padding(
+                      child: InkWell(
+                        onTap: () => Navigator.push(
+                          context,
+                          MaterialPageRoute(builder: (_) => EntryDetailScreen(entry: entry)),
+                        ),
+                        child: Padding(
                         padding: const EdgeInsets.all(16.0),
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
@@ -413,8 +557,22 @@ class _DiaryScreenState extends State<DiaryScreen> {
                                 style: TextStyle(fontSize: 13, height: 1.4, color: const Color(0xFFF1DAC4).withValues(alpha: 0.85)),
                               ),
                             ],
+                            if (entry.attachments.isNotEmpty) ...[
+                              const SizedBox(height: 8),
+                              Row(
+                                children: [
+                                  const Icon(Icons.attach_file, size: 14, color: Color(0xFF48A9A6)),
+                                  const SizedBox(width: 4),
+                                  Text(
+                                    '${entry.attachments.length} anexo(s)',
+                                    style: TextStyle(fontSize: 12, color: const Color(0xFFF1DAC4).withValues(alpha: 0.7)),
+                                  ),
+                                ],
+                              ),
+                            ],
                           ],
                         ),
+                      ),
                       ),
                     );
                   },
@@ -426,6 +584,101 @@ class _DiaryScreenState extends State<DiaryScreen> {
         label: const Text('Registar Ocorrência', style: TextStyle(fontWeight: FontWeight.bold)),
         onPressed: _openNewEntryModal,
       ),
+    );
+  }
+}
+
+/// Diálogo simples para gravar áudio (devolve o caminho do ficheiro ou null).
+class _AudioRecorderDialog extends StatefulWidget {
+  const _AudioRecorderDialog();
+
+  @override
+  State<_AudioRecorderDialog> createState() => _AudioRecorderDialogState();
+}
+
+class _AudioRecorderDialogState extends State<_AudioRecorderDialog> {
+  final AudioRecorder _recorder = AudioRecorder();
+  bool _recording = false;
+  int _seconds = 0;
+  Timer? _timer;
+  String? _error;
+
+  Future<void> _start() async {
+    try {
+      if (!await _recorder.hasPermission()) {
+        setState(() => _error = 'Sem permissão para usar o microfone.');
+        return;
+      }
+      final dir = await getTemporaryDirectory();
+      final path = '${dir.path}/rec_${DateTime.now().millisecondsSinceEpoch}.m4a';
+      await _recorder.start(const RecordConfig(encoder: AudioEncoder.aacLc), path: path);
+      _timer = Timer.periodic(const Duration(seconds: 1), (_) {
+        if (!mounted) return;
+        setState(() => _seconds++);
+        if (_seconds >= 600) _stop(); // máximo de 10 minutos
+      });
+      setState(() {
+        _recording = true;
+        _error = null;
+      });
+    } catch (_) {
+      setState(() => _error = 'Não foi possível iniciar a gravação.');
+    }
+  }
+
+  Future<void> _stop() async {
+    _timer?.cancel();
+    final path = await _recorder.stop();
+    if (mounted) Navigator.pop(context, path);
+  }
+
+  Future<void> _cancel() async {
+    _timer?.cancel();
+    if (_recording) await _recorder.cancel();
+    if (mounted) Navigator.pop(context, null);
+  }
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    _recorder.dispose();
+    super.dispose();
+  }
+
+  String get _time {
+    final m = (_seconds ~/ 60).toString().padLeft(2, '0');
+    final s = (_seconds % 60).toString().padLeft(2, '0');
+    return '$m:$s';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      backgroundColor: const Color(0xFF18243A),
+      title: const Text('Gravar áudio', style: TextStyle(color: Color(0xFFF1DAC4))),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(_recording ? Icons.mic : Icons.mic_none, size: 48, color: _recording ? const Color(0xFFC86B68) : const Color(0xFF48A9A6)),
+          const SizedBox(height: 8),
+          Text(_time, style: const TextStyle(fontSize: 22, color: Color(0xFFF1DAC4))),
+          if (_error != null) ...[
+            const SizedBox(height: 8),
+            Text(_error!, style: const TextStyle(color: Color(0xFFC86B68), fontSize: 12)),
+          ],
+        ],
+      ),
+      actions: [
+        TextButton(
+          onPressed: _cancel,
+          child: const Text('Cancelar', style: TextStyle(color: Color(0xFF48A9A6))),
+        ),
+        ElevatedButton(
+          style: ElevatedButton.styleFrom(backgroundColor: _recording ? const Color(0xFFC86B68) : const Color(0xFF48A9A6)),
+          onPressed: _recording ? _stop : _start,
+          child: Text(_recording ? 'Parar e guardar' : 'Gravar', style: const TextStyle(color: Colors.white)),
+        ),
+      ],
     );
   }
 }
