@@ -1,12 +1,33 @@
+import 'dart:convert';
 import 'package:flutter/material.dart';
+import 'package:hive_flutter/hive_flutter.dart';
 import 'package:provider/provider.dart';
-import 'diary_screen.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
-void main() {
+Future<void> main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+
+  // 1. Verificar se o onboarding já foi concluído
+  final prefs = await SharedPreferences.getInstance();
+  final bool onboardingDone = prefs.getBool('onboarding_done') ?? false;
+
+  // 2. Inicializar o Hive para o Flutter
+  await Hive.initFlutter();
+
+  // 3. Definir uma chave secreta de encriptação (AES-256)
+  // (Em projetos PAP, esta chave garante que os ficheiros no telemóvel ficam cifrados)
+  final encryptionKey = utf8.encode('CubikSecureKey2026PravidaDela!');
+
+  // 4. Abrir a caixa encriptada onde vamos guardar o diário
+  await Hive.openBox(
+    'secure_diary_box',
+    encryptionCipher: HiveAesCipher(encryptionKey),
+  );
+
   runApp(
     ChangeNotifierProvider(
       create: (_) => DashboardModel(),
-      child: const MyApp(),
+      child: MyApp(onboardingDone: onboardingDone),
     ),
   );
 }
@@ -22,7 +43,9 @@ class DashboardModel extends ChangeNotifier {
 }
 
 class MyApp extends StatelessWidget {
-  const MyApp({super.key});
+  final bool onboardingDone;
+
+  const MyApp({super.key, required this.onboardingDone});
 
   @override
   Widget build(BuildContext context) {
@@ -41,7 +64,515 @@ class MyApp extends StatelessWidget {
           titleMedium: TextStyle(color: Color(0xFFF1DAC4)),
         ),
       ),
-      home: const HiddenDashboard(),
+      home: onboardingDone
+          ? const HiddenDashboard()
+          : const _OnboardingEntry(),
+    );
+  }
+}
+
+class _OnboardingEntry extends StatelessWidget {
+  const _OnboardingEntry();
+
+  @override
+  Widget build(BuildContext context) {
+    return OnboardingScreen(
+      onFinish: () {
+        Navigator.of(context).pushReplacement(
+          MaterialPageRoute(builder: (_) => const HiddenDashboard()),
+        );
+      },
+    );
+  }
+}
+
+// =====================================================================
+// 0. ONBOARDING INICIAL (7 PÁGINAS)
+// =====================================================================
+class OnboardingScreen extends StatefulWidget {
+  final VoidCallback onFinish;
+
+  const OnboardingScreen({super.key, required this.onFinish});
+
+  @override
+  State<OnboardingScreen> createState() => _OnboardingScreenState();
+}
+
+class _OnboardingScreenState extends State<OnboardingScreen> {
+  final PageController _pageController = PageController();
+  static const int _totalPages = 7;
+  int _currentPage = 0;
+
+  final TextEditingController _codeController =
+      TextEditingController(text: "GIFT2026");
+  String? _codeError;
+
+  final TextEditingController _phoneController = TextEditingController();
+  final TextEditingController _emailController = TextEditingController();
+  String _preferredContact = "Mensagem"; // "Chamada", "Mensagem" ou "Email"
+  String? _contactError;
+
+  static const Color _bgDark = Color(0xFF18243A);
+  static const Color _cardDark = Color(0xFF23324D);
+  static const Color _teal = Color(0xFF48A9A6);
+  static const Color _cream = Color(0xFFF1DAC4);
+  static const Color _coral = Color(0xFFC86B68);
+
+  @override
+  void dispose() {
+    _pageController.dispose();
+    _codeController.dispose();
+    _phoneController.dispose();
+    _emailController.dispose();
+    super.dispose();
+  }
+
+  void _nextPage() {
+    if (_currentPage == 3) {
+      final code = _codeController.text.trim();
+      if (code.length < 4) {
+        setState(() => _codeError = "O código deve ter pelo menos 4 caracteres.");
+        return;
+      }
+      setState(() => _codeError = null);
+    }
+
+    if (_currentPage == 5) {
+      final phone = _phoneController.text.trim();
+      final email = _emailController.text.trim();
+      final emailValid =
+          RegExp(r'^[^@\s]+@[^@\s]+\.[^@\s]+$').hasMatch(email);
+
+      if (phone.length < 9) {
+        setState(() => _contactError = "Introduz um número de telefone válido.");
+        return;
+      }
+      if (!emailValid) {
+        setState(() => _contactError = "Introduz um endereço de email válido.");
+        return;
+      }
+      setState(() => _contactError = null);
+    }
+
+    if (_currentPage < _totalPages - 1) {
+      _pageController.nextPage(
+        duration: const Duration(milliseconds: 300),
+        curve: Curves.easeInOut,
+      );
+    } else {
+      _finishOnboarding();
+    }
+  }
+
+  Future<void> _finishOnboarding() async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString('rescue_code', _codeController.text.trim());
+    await prefs.setString('user_phone', _phoneController.text.trim());
+    await prefs.setString('user_email', _emailController.text.trim());
+    await prefs.setString('preferred_contact', _preferredContact);
+    await prefs.setBool('onboarding_done', true);
+
+    if (!mounted) return;
+    widget.onFinish();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      backgroundColor: _bgDark,
+      body: SafeArea(
+        child: Column(
+          children: [
+            // Indicador de progresso
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 16),
+              child: Row(
+                children: List.generate(_totalPages, (index) {
+                  return Expanded(
+                    child: Container(
+                      height: 4,
+                      margin: const EdgeInsets.symmetric(horizontal: 3),
+                      decoration: BoxDecoration(
+                        color: index <= _currentPage
+                            ? _teal
+                            : _cream.withOpacity(0.18),
+                        borderRadius: BorderRadius.circular(2),
+                      ),
+                    ),
+                  );
+                }),
+              ),
+            ),
+
+            Expanded(
+              child: PageView(
+                controller: _pageController,
+                physics: const NeverScrollableScrollPhysics(),
+                onPageChanged: (index) => setState(() => _currentPage = index),
+                children: [
+                  _page1Welcome(),
+                  _page2SecretCompartment(),
+                  _page3HowToEnter(),
+                  _page4SetCode(),
+                  _page5ReportAccess(),
+                  _page6ContactInfo(),
+                  _page7SupportMessage(),
+                ],
+              ),
+            ),
+
+            Padding(
+              padding: const EdgeInsets.all(24.0),
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  if (_currentPage > 0)
+                    TextButton(
+                      onPressed: () {
+                        _pageController.previousPage(
+                          duration: const Duration(milliseconds: 300),
+                          curve: Curves.easeInOut,
+                        );
+                      },
+                      child: const Text(
+                        'Anterior',
+                        style: TextStyle(color: _cream, fontWeight: FontWeight.bold),
+                      ),
+                    )
+                  else
+                    const SizedBox(width: 70),
+                  ElevatedButton(
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor:
+                          _currentPage == _totalPages - 1 ? _coral : _teal,
+                      foregroundColor:
+                          _currentPage == _totalPages - 1 ? Colors.white : _bgDark,
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 28, vertical: 14),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                    ),
+                    onPressed: _nextPage,
+                    child: Text(
+                      _currentPage == 0
+                          ? 'Continuar'
+                          : _currentPage == _totalPages - 1
+                              ? 'Começar'
+                              : 'Seguinte',
+                      style: const TextStyle(
+                          fontWeight: FontWeight.bold, fontSize: 15),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _pageCard({required Widget child}) {
+    return Center(
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.all(24),
+        child: Container(
+          padding: const EdgeInsets.all(24),
+          decoration: BoxDecoration(
+            color: _cardDark,
+            borderRadius: BorderRadius.circular(20),
+            border: Border.all(color: _teal.withOpacity(0.35), width: 1.2),
+          ),
+          child: child,
+        ),
+      ),
+    );
+  }
+
+  // 1. Página simples só com nome, logo e bem-vindo + botão para continuar
+  Widget _page1Welcome() {
+    return _pageCard(
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Container(
+            padding: const EdgeInsets.all(20),
+            decoration: BoxDecoration(
+              color: _bgDark,
+              shape: BoxShape.circle,
+              border: Border.all(color: _teal, width: 2),
+            ),
+            child: const Icon(Icons.grid_view_rounded, size: 64, color: _teal),
+          ),
+          const SizedBox(height: 24),
+          const Text(
+            'Cubik',
+            style: TextStyle(
+              fontSize: 32,
+              fontWeight: FontWeight.bold,
+              color: _cream,
+              letterSpacing: 1.2,
+            ),
+          ),
+          const SizedBox(height: 10),
+          const Text(
+            'Bem-vindo(a)',
+            style: TextStyle(
+              fontSize: 18,
+              fontWeight: FontWeight.w600,
+              color: _teal,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  // 2. Compartimento secreto + breve texto a explicar
+  Widget _page2SecretCompartment() {
+    return _pageCard(
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          const Icon(Icons.lock_outline_rounded, size: 64, color: _teal),
+          const SizedBox(height: 20),
+          const Text(
+            'Compartimento Secreto',
+            textAlign: TextAlign.center,
+            style: TextStyle(
+                fontSize: 22, fontWeight: FontWeight.bold, color: _cream),
+          ),
+          const SizedBox(height: 14),
+          const Text(
+            'A aplicação apresenta-se como um jogo simples, mas esconde um compartimento privado com recursos de segurança, avaliação de risco, diário encriptado e linhas de apoio.',
+            textAlign: TextAlign.center,
+            style: TextStyle(fontSize: 15, height: 1.5, color: _cream),
+          ),
+        ],
+      ),
+    );
+  }
+
+  // 3. Como entrar nesse painel secreto (código de resgate)
+  Widget _page3HowToEnter() {
+    return _pageCard(
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          const Icon(Icons.dialpad_rounded, size: 64, color: _teal),
+          const SizedBox(height: 20),
+          const Text(
+            'Como Entrar no Painel Secreto',
+            textAlign: TextAlign.center,
+            style: TextStyle(
+                fontSize: 22, fontWeight: FontWeight.bold, color: _cream),
+          ),
+          const SizedBox(height: 14),
+          const Text(
+            'Para aceder ao compartimento secreto, basta introduzir o teu código de resgate no ponto de acesso do jogo. Quando precisares de fechar depressa, usa o botão Sair Rápido.',
+            textAlign: TextAlign.center,
+            style: TextStyle(fontSize: 15, height: 1.5, color: _cream),
+          ),
+        ],
+      ),
+    );
+  }
+
+  // 4. Alterar o código de resgate para o que a pessoa quiser
+  Widget _page4SetCode() {
+    return _pageCard(
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          const Icon(Icons.vpn_key_rounded, size: 60, color: _teal),
+          const SizedBox(height: 18),
+          const Text(
+            'Define o Teu Código de Resgate',
+            textAlign: TextAlign.center,
+            style: TextStyle(
+                fontSize: 21, fontWeight: FontWeight.bold, color: _cream),
+          ),
+          const SizedBox(height: 10),
+          const Text(
+            'Podes alterar agora o código para o que preferires:',
+            textAlign: TextAlign.center,
+            style: TextStyle(fontSize: 14, color: _cream),
+          ),
+          const SizedBox(height: 20),
+          TextField(
+            controller: _codeController,
+            textAlign: TextAlign.center,
+            style: const TextStyle(
+              color: _cream,
+              fontSize: 20,
+              fontWeight: FontWeight.bold,
+              letterSpacing: 2,
+            ),
+            decoration: InputDecoration(
+              labelText: 'Código Secreto',
+              labelStyle: const TextStyle(color: _teal),
+              errorText: _codeError,
+              enabledBorder: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(12),
+                borderSide: const BorderSide(color: _teal),
+              ),
+              focusedBorder: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(12),
+                borderSide: const BorderSide(color: _teal, width: 2),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  // 5. Acesso às denúncias e a quem as fez para apoiar de perto
+  Widget _page5ReportAccess() {
+    return _pageCard(
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          const Icon(Icons.shield_outlined, size: 64, color: _teal),
+          const SizedBox(height: 20),
+          const Text(
+            'Acompanhamento Próximo',
+            textAlign: TextAlign.center,
+            style: TextStyle(
+                fontSize: 22, fontWeight: FontWeight.bold, color: _cream),
+          ),
+          const SizedBox(height: 14),
+          const Text(
+            'A nossa aplicação terá acesso às denúncias registadas e a quem as efetuou para podermos acompanhar de perto como está a situação e ajudar-te com o apoio adequado.',
+            textAlign: TextAlign.center,
+            style: TextStyle(fontSize: 15, height: 1.5, color: _cream),
+          ),
+        ],
+      ),
+    );
+  }
+
+  // 6. Telefone, email e preferência de contacto (chamada, mensagem ou email)
+  Widget _page6ContactInfo() {
+    final options = ['Chamada', 'Mensagem', 'Email'];
+
+    return _pageCard(
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          const Icon(Icons.contact_support_rounded, size: 56, color: _teal),
+          const SizedBox(height: 14),
+          const Text(
+            'Dados para Apoio',
+            textAlign: TextAlign.center,
+            style: TextStyle(
+                fontSize: 21, fontWeight: FontWeight.bold, color: _cream),
+          ),
+          const SizedBox(height: 18),
+          TextField(
+            controller: _phoneController,
+            keyboardType: TextInputType.phone,
+            style: const TextStyle(color: _cream),
+            decoration: InputDecoration(
+              labelText: 'Telefone',
+              labelStyle: const TextStyle(color: _teal),
+              prefixIcon: const Icon(Icons.phone, color: _teal),
+              enabledBorder: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(12),
+                borderSide: BorderSide(color: _teal.withOpacity(0.6)),
+              ),
+              focusedBorder: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(12),
+                borderSide: const BorderSide(color: _teal, width: 2),
+              ),
+            ),
+          ),
+          const SizedBox(height: 14),
+          TextField(
+            controller: _emailController,
+            keyboardType: TextInputType.emailAddress,
+            style: const TextStyle(color: _cream),
+            decoration: InputDecoration(
+              labelText: 'Email',
+              labelStyle: const TextStyle(color: _teal),
+              prefixIcon: const Icon(Icons.email, color: _teal),
+              enabledBorder: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(12),
+                borderSide: BorderSide(color: _teal.withOpacity(0.6)),
+              ),
+              focusedBorder: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(12),
+                borderSide: const BorderSide(color: _teal, width: 2),
+              ),
+            ),
+          ),
+          const SizedBox(height: 18),
+          const Text(
+            'Como preferes ser contactado(a)?',
+            style: TextStyle(
+                fontSize: 14, fontWeight: FontWeight.bold, color: _cream),
+          ),
+          const SizedBox(height: 10),
+          Row(
+            children: options.map((opt) {
+              final selected = _preferredContact == opt;
+              return Expanded(
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 4),
+                  child: ChoiceChip(
+                    label: Center(child: Text(opt)),
+                    selected: selected,
+                    selectedColor: _teal,
+                    backgroundColor: _bgDark,
+                    labelStyle: TextStyle(
+                      color: selected ? _bgDark : _cream,
+                      fontWeight: FontWeight.bold,
+                      fontSize: 13,
+                    ),
+                    onSelected: (_) => setState(() => _preferredContact = opt),
+                  ),
+                ),
+              );
+            }).toList(),
+          ),
+          if (_contactError != null) ...[
+            const SizedBox(height: 12),
+            Text(
+              _contactError!,
+              textAlign: TextAlign.center,
+              style: const TextStyle(
+                  color: _coral, fontWeight: FontWeight.bold, fontSize: 13),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  // 7. Mensagem simples de apoio
+  Widget _page7SupportMessage() {
+    return _pageCard(
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          const Icon(Icons.favorite_rounded, size: 64, color: _coral),
+          const SizedBox(height: 20),
+          const Text(
+            'Não Estás Sozinho(a)',
+            textAlign: TextAlign.center,
+            style: TextStyle(
+                fontSize: 22, fontWeight: FontWeight.bold, color: _cream),
+          ),
+          const SizedBox(height: 14),
+          const Text(
+            'Estamos aqui para te apoiar com respeito, sigilo e segurança sempre que precisares.',
+            textAlign: TextAlign.center,
+            style: TextStyle(fontSize: 15, height: 1.5, color: _cream),
+          ),
+        ],
+      ),
     );
   }
 }
@@ -101,12 +632,27 @@ class HiddenDashboard extends StatelessWidget {
   }
 }
 
+class DiaryScreen extends StatelessWidget {
+  const DiaryScreen({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    final box = Hive.box('secure_diary_box');
+    return Center(
+      child: Text(
+        'Diário Encriptado (${box.length} registos)',
+        style: const TextStyle(fontSize: 16, color: Color(0xFFF1DAC4)),
+      ),
+    );
+  }
+}
+
 class HomeGridViewContent extends StatelessWidget {
   const HomeGridViewContent({super.key});
 
   @override
   Widget build(BuildContext context) {
-    final List<Map<String, dynamic>> menuItems = [
+    final List> menuItems = [
       {
         'icon': Icons.help_outline,
         'title': 'Será violência doméstica?',
@@ -236,7 +782,7 @@ class MenuCard extends StatelessWidget {
 class TypesScreen extends StatelessWidget {
   const TypesScreen({super.key});
 
-  final List<Map<String, dynamic>> _violenceTypes = const [
+  final List> _violenceTypes = const [
     {
       'title': 'Violência Física',
       'icon': Icons.personal_injury,
@@ -714,7 +1260,7 @@ class QuizResultView extends StatelessWidget {
 class SupportScreen extends StatelessWidget {
   const SupportScreen({super.key});
 
-  final List<Map<String, dynamic>> _supportSections = const [
+  final List> _supportSections = const [
     {
       'title': 'O que fazer antes de abandonar a relação?',
       'icon': Icons.description_outlined,
@@ -938,7 +1484,7 @@ class SupportScreen extends StatelessWidget {
 class DigitalSafetyScreen extends StatelessWidget {
   const DigitalSafetyScreen({super.key});
 
-  final List<Map<String, dynamic>> _safetySections = const [
+  final List> _safetySections = const [
     {
       'title': 'Endereço de email',
       'icon': Icons.email_outlined,
@@ -1146,7 +1692,7 @@ class GenericFormattedDetailScreen extends StatelessWidget {
   final String title;
   final IconData icon;
   final String intro;
-  final List<Map<String, String>> subItems;
+  final List> subItems;
 
   const GenericFormattedDetailScreen({
     super.key,
@@ -1240,7 +1786,7 @@ class GenericFormattedDetailScreen extends StatelessWidget {
 class ResourcesScreen extends StatelessWidget {
   const ResourcesScreen({super.key});
 
-  final List<Map<String, String>> _resources = const [
+  final List> _resources = const [
     {
       'title': '1. Serviço Vítimas Violência Doméstica',
       'hours': 'Disponível 24 horas por dia (Gratuita)',
@@ -1359,7 +1905,8 @@ class ResourcesScreen extends StatelessWidget {
                       onPressed: () {
                         ScaffoldMessenger.of(context).showSnackBar(
                           SnackBar(
-                            content: Text('A simular chamada para ${res['phone']}...'),
+                            content:
+                                Text('A simular chamada para ${res['phone']}...'),
                             backgroundColor: const Color(0xFF48A9A6),
                           ),
                         );
@@ -1389,6 +1936,26 @@ class CodeSettingsScreen extends StatefulWidget {
 class _CodeSettingsScreenState extends State<CodeSettingsScreen> {
   final TextEditingController _codeController =
       TextEditingController(text: "GIFT2026");
+
+  @override
+  void initState() {
+    super.initState();
+    _loadSavedCode();
+  }
+
+  Future<void> _loadSavedCode() async {
+    final prefs = await SharedPreferences.getInstance();
+    final saved = prefs.getString('rescue_code');
+    if (saved != null && saved.isNotEmpty && mounted) {
+      setState(() => _codeController.text = saved);
+    }
+  }
+
+  @override
+  void dispose() {
+    _codeController.dispose();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -1431,7 +1998,11 @@ class _CodeSettingsScreenState extends State<CodeSettingsScreen> {
                     backgroundColor: const Color(0xFF48A9A6),
                     foregroundColor: const Color(0xFF18243A),
                     padding: const EdgeInsets.symmetric(vertical: 16)),
-                onPressed: () {
+                onPressed: () async {
+                  final prefs = await SharedPreferences.getInstance();
+                  await prefs.setString(
+                      'rescue_code', _codeController.text.trim());
+                  if (!context.mounted) return;
                   ScaffoldMessenger.of(context).showSnackBar(
                     const SnackBar(
                         content: Text('Código de resgate alterado com sucesso!'),
